@@ -15,6 +15,8 @@ if (php_sapi_name() !== 'cli') {
     }
 }
 
+date_default_timezone_set('Asia/Kolkata');
+
 $host = getenv('DB_HOST') ?: "localhost";
 $port = getenv('DB_PORT') ?: "3306";
 $username = getenv('DB_USER') ?: "root";
@@ -27,6 +29,7 @@ try {
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false
     ]);
+    $conn->exec("SET time_zone = '+05:30'");
 } catch (PDOException $e) {
     if (php_sapi_name() !== 'cli') {
         http_response_code(500);

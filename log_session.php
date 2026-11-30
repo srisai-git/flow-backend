@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             FROM focus_sessions s
             LEFT JOIN tasks t ON s.task_id = t.id
             WHERE s.user_id = :uid
-            ORDER BY s.id DESC
+            ORDER BY COALESCE(s.completed_at, s.started_at, s.created_at) DESC, s.id DESC
             LIMIT :lim
         ");
         $stmt->bindValue(':uid', $userId, PDO::PARAM_INT);
@@ -32,6 +32,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         echo json_encode([
             "status" => true,
             "data" => array_map(function($s) {
+                $compAt = $s['completed_at'] ?: ($s['started_at'] ?: $s['created_at']);
+                $startAt = $s['started_at'] ?: ($s['completed_at'] ?: $s['created_at']);
                 return [
                     "id" => (int)$s['id'],
                     "user_id" => (int)$s['user_id'],
@@ -40,8 +42,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     "session_type" => $s['session_type'] ?: 'pomodoro',
                     "tag" => $s['tag'] ?: 'General',
                     "status" => $s['status'] ?: 'completed',
-                    "started_at" => $s['started_at'] ?: $s['created_at'],
-                    "completed_at" => $s['completed_at'] ?: $s['created_at'],
+                    "started_at" => $startAt,
+                    "completed_at" => $compAt,
                     "task_title" => $s['task_title'] ?: '',
                     "task_category" => $s['task_category'] ?: ''
                 ];

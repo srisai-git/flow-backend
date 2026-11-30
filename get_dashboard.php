@@ -81,15 +81,80 @@ try {
         ];
     }, $habitsStmt->fetchAll());
 
-    $streakStmt = $conn->prepare("
-        SELECT COUNT(DISTINCT DATE(created_at))
-        FROM focus_sessions
-        WHERE user_id = :uid AND status = 'completed' AND created_at >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
+    $streakDatesStmt = $conn->prepare("
+        SELECT DISTINCT activity_date FROM (
+            SELECT DATE(created_at) as activity_date 
+            FROM focus_sessions 
+            WHERE user_id = :uid1 AND status = 'completed' AND LOWER(session_type) NOT LIKE '%break%' AND created_at >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
+            UNION
+            SELECT completed_date as activity_date 
+            FROM habit_logs 
+            WHERE user_id = :uid2 AND completed_date >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
+            UNION
+            SELECT DATE(created_at) as activity_date
+            FROM tasks
+            WHERE user_id = :uid3 AND is_completed = 1 AND created_at >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
+        ) combined
+        ORDER BY activity_date DESC
     ");
-    $streakStmt->execute([':uid' => $userId]);
-    $streakDays = (int)$streakStmt->fetchColumn();
+    $streakDatesStmt->execute([':uid1' => $userId, ':uid2' => $userId, ':uid3' => $userId]);
+    $streakDates = $streakDatesStmt->fetchAll(PDO::FETCH_COLUMN);
 
-    $longestStreak = max(1, $streakDays);
+    $currentStreak = 0;
+    $longestStreak = 0;
+    if (!empty($streakDates)) {
+        $todayStr = (new DateTime('today'))->format('Y-m-d');
+        $yesterdayStr = (new DateTime('today'))->modify('-1 day')->format('Y-m-d');
+
+        if ($streakDates[0] === $todayStr) {
+            $expected = new DateTime('today');
+            foreach ($streakDates as $d) {
+                if ($d === $expected->format('Y-m-d')) {
+                    $currentStreak++;
+                    $expected->modify('-1 day');
+                } else {
+                    break;
+                }
+            }
+        } else if ($streakDates[0] === $yesterdayStr) {
+            $expected = (new DateTime('today'))->modify('-1 day');
+            foreach ($streakDates as $d) {
+                if ($d === $expected->format('Y-m-d')) {
+                    $currentStreak++;
+                    $expected->modify('-1 day');
+                } else {
+                    break;
+                }
+            }
+        } else {
+            $currentStreak = 0;
+        }
+
+        $tempStreak = 0;
+        $prevDate = null;
+        $ascDates = array_reverse($streakDates);
+        foreach ($ascDates as $d) {
+            $cur = new DateTime($d);
+            if ($prevDate === null) {
+                $tempStreak = 1;
+            } else {
+                $diff = $prevDate->diff($cur)->days;
+                if ($diff === 1) {
+                    $tempStreak++;
+                } else if ($diff > 1) {
+                    $tempStreak = 1;
+                }
+            }
+            $prevDate = $cur;
+            if ($tempStreak > $longestStreak) {
+                $longestStreak = $tempStreak;
+            }
+        }
+    }
+
+    if ($longestStreak < $currentStreak) {
+        $longestStreak = $currentStreak;
+    }
     foreach ($habits as $h) {
         if ($h['streak_count'] > $longestStreak) {
             $longestStreak = $h['streak_count'];
@@ -113,7 +178,7 @@ try {
             "focus_goal_minutes" => $goalMinutes,
             "pending_task_count" => $pendingTaskCount,
             "completed_task_count" => $completedTaskCount,
-            "streak_days" => max(1, $streakDays),
+            "streak_days" => $currentStreak,
             "longest_streak" => $longestStreak,
             "total_habits_completed" => $totalHabitsCompleted,
             "total_focus_minutes" => $totalFocusMinutes,
