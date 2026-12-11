@@ -65,16 +65,16 @@ if (isset($_FILES['profile_image']) && $_FILES['profile_image']['error'] === UPL
 // 3. Update MySQL Database
 try {
     if ($avatarPath !== null) {
-        // If image uploaded, update name, bio, and avatar
-        $stmt = $conn->prepare("UPDATE users SET name = :name, bio = :bio, avatar = :avatar WHERE id = :id");
+        $resolvedAvatar = resolveAvatarUrl($avatarPath);
+        $stmt = $conn->prepare("UPDATE users SET name = :name, bio = :bio, avatar = :avatar, avatar_url = :avatar_url WHERE id = :id");
         $stmt->execute([
             ':name'   => $name,
             ':bio'    => !empty($bio) ? $bio : null,
-            ':avatar' => $avatarPath,
+            ':avatar' => $resolvedAvatar,
+            ':avatar_url' => $resolvedAvatar,
             ':id'     => $userId
         ]);
     } else {
-        // If no new image, retain existing avatar
         $stmt = $conn->prepare("UPDATE users SET name = :name, bio = :bio WHERE id = :id");
         $stmt->execute([
             ':name' => $name,
@@ -83,10 +83,10 @@ try {
         ]);
     }
 
-    // Return the updated data
-    $fetchStmt = $conn->prepare("SELECT id, name, avatar, bio FROM users WHERE id = :id LIMIT 1");
+    $fetchStmt = $conn->prepare("SELECT id, name, avatar, avatar_url, bio FROM users WHERE id = :id LIMIT 1");
     $fetchStmt->execute([':id' => $userId]);
     $updatedUser = $fetchStmt->fetch();
+    $savedAvatar = resolveAvatarUrl(($updatedUser['avatar'] ?? '') ?: ($updatedUser['avatar_url'] ?? ''));
 
     http_response_code(200);
     echo json_encode([
@@ -95,7 +95,8 @@ try {
         "data"    => [
             "id"     => (int)$updatedUser['id'],
             "name"   => $updatedUser['name'],
-            "avatar" => $updatedUser['avatar'],
+            "avatar" => $savedAvatar,
+            "avatar_url" => $savedAvatar,
             "bio"    => $updatedUser['bio']
         ]
     ]);

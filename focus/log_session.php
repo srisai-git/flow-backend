@@ -77,10 +77,12 @@ try {
         }
     }
 
-    // 3. Insert focus session
+    ensureFocusStatsSchema($conn);
+    $isStrictClean = ($status === 'completed') ? 1 : 0;
+
     $insertStmt = $conn->prepare("
-        INSERT INTO focus_sessions (user_id, task_id, duration_minutes, session_type, status, started_at, completed_at)
-        VALUES (:user_id, :task_id, :duration_minutes, :session_type, :status, :started_at, :completed_at)
+        INSERT INTO focus_sessions (user_id, task_id, duration_minutes, session_type, status, started_at, completed_at, is_strict_clean)
+        VALUES (:user_id, :task_id, :duration_minutes, :session_type, :status, :started_at, :completed_at, :is_strict_clean)
     ");
     $insertStmt->execute([
         ':user_id'          => $userId,
@@ -89,7 +91,8 @@ try {
         ':session_type'     => !empty($sessionType) ? $sessionType : 'pomodoro',
         ':status'           => $status,
         ':started_at'       => $startedAt,
-        ':completed_at'     => $completedAt
+        ':completed_at'     => $completedAt,
+        ':is_strict_clean'  => $isStrictClean
     ]);
 
     $sessionId = (int)$conn->lastInsertId();
@@ -104,10 +107,18 @@ try {
     $fetchStmt->execute([':id' => $sessionId]);
     $session = $fetchStmt->fetch();
 
+    $stats = recalculateUserFocusStats($conn, $userId, substr($completedAt, 0, 10));
+    $consistencyScore = $stats['consistency_score'];
+
     http_response_code(201);
     echo json_encode([
         "status"  => true,
         "message" => "Focus session logged successfully.",
+        "consistency_score" => $consistencyScore,
+        "current_streak" => $stats['current_streak'],
+        "longest_streak" => $stats['longest_streak'],
+        "total_sessions" => $stats['total_sessions_completed'],
+        "active_focus_days" => $stats['active_focus_days'],
         "data"    => [
             "id"               => (int)$session['id'],
             "user_id"          => (int)$session['user_id'],
@@ -118,7 +129,12 @@ try {
             "status"           => $session['status'],
             "started_at"       => $session['started_at'],
             "completed_at"     => $session['completed_at'],
-            "created_at"       => $session['created_at']
+            "created_at"       => $session['created_at'],
+            "consistency_score" => $consistencyScore,
+            "current_streak" => $stats['current_streak'],
+            "longest_streak" => $stats['longest_streak'],
+            "total_sessions" => $stats['total_sessions_completed'],
+            "active_focus_days" => $stats['active_focus_days']
         ]
     ]);
 } catch (PDOException $e) {

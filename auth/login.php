@@ -19,20 +19,13 @@ if (empty($email) || empty($password)) {
 }
 
 try {
-    $stmt = $conn->prepare("SELECT id, name, email, avatar, bio, password FROM users WHERE email = :email LIMIT 1");
+    $stmt = $conn->prepare("SELECT id, name, email, avatar, avatar_url, bio, password FROM users WHERE email = :email LIMIT 1");
     $stmt->execute([':email' => $email]);
     $user = $stmt->fetch();
 
     if ($user && password_verify($password, $user['password'])) {
-        $avatarVal = $user['avatar'] ?? '';
-        if (!empty($avatarVal) && strpos($avatarVal, 'avatar:') !== 0 && strpos($avatarVal, 'http') !== 0 && strpos($avatarVal, 'data:') !== 0) {
-            if (strpos($avatarVal, 'uploads/') === 0 || strpos($avatarVal, '/uploads/') === 0) {
-                $cleanPath = ltrim($avatarVal, '/');
-                $serverProtocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https://" : "http://";
-                $serverHost = $_SERVER['HTTP_HOST'] ?? '127.0.0.1';
-                $avatarVal = $serverProtocol . $serverHost . '/flow_backend/' . $cleanPath;
-            }
-        }
+        $rawAvatar = ($user['avatar'] ?? '') ?: ($user['avatar_url'] ?? '');
+        $avatarVal = resolveAvatarUrl($rawAvatar);
         $prefStmt = $conn->prepare("SELECT * FROM user_preferences WHERE user_id = :uid LIMIT 1");
         $prefStmt->execute([':uid' => (int)$user['id']]);
         $pref = $prefStmt->fetch();

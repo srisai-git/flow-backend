@@ -41,6 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     "duration_minutes" => (int)$s['duration_minutes'],
                     "session_type" => $s['session_type'] ?: 'pomodoro',
                     "tag" => $s['tag'] ?: 'General',
+                    "activity" => $s['tag'] ?: 'General',
                     "status" => $s['status'] ?: 'completed',
                     "started_at" => $startAt,
                     "completed_at" => $compAt,
@@ -70,8 +71,11 @@ $userId          = (int)($input['user_id'] ?? 1);
 $durationMinutes = (int)($input['duration_minutes'] ?? 25);
 $sessionType     = trim($input['session_type'] ?? 'pomodoro');
 $taskId          = !empty($input['task_id']) ? (int)$input['task_id'] : null;
-$tag             = !empty($input['tag']) ? trim($input['tag']) : (!empty($input['task_category']) ? trim($input['task_category']) : 'General');
-$status          = !empty($input['status']) && in_array(trim($input['status']), ['completed', 'abandoned']) ? trim($input['status']) : 'completed';
+$tag             = !empty($input['activity']) ? trim($input['activity']) : (!empty($input['tag']) ? trim($input['tag']) : (!empty($input['task_category']) ? trim($input['task_category']) : 'General'));
+$rawStatus       = !empty($input['status']) ? strtolower(trim($input['status'])) : 'completed';
+$status          = ($rawStatus === 'completed') ? 'completed' : 'abandoned';
+$isStrictClean   = ($status === 'completed') ? 1 : 0;
+$sessionUuid     = !empty($input['session_uuid']) ? trim((string)$input['session_uuid']) : null;
 
 if ($durationMinutes <= 0 && isset($input['duration_seconds'])) {
     $durationMinutes = max(1, (int)round((int)$input['duration_seconds'] / 60));
@@ -89,20 +93,31 @@ if (!empty($input['started_at'])) {
 }
 
 try {
-    $dupCheck = $conn->prepare("
-        SELECT id FROM focus_sessions 
-        WHERE user_id = :uid AND duration_minutes = :dur 
-          AND (started_at = :start OR TIMESTAMPDIFF(SECOND, started_at, :start2) BETWEEN -5 AND 5)
-        ORDER BY id DESC LIMIT 1
-    ");
-    $dupCheck->execute([
-        ':uid' => $userId,
-        ':dur' => $durationMinutes,
-        ':start' => $startedAt,
-        ':start2' => $startedAt
-    ]);
-    $existingId = $dupCheck->fetchColumn();
+    ensureFocusStatsSchema($conn);
+
+    $existingId = null;
+    if (!empty($sessionUuid)) {
+        $uuidCheck = $conn->prepare("SELECT id FROM focus_sessions WHERE session_uuid = :suuid LIMIT 1");
+        $uuidCheck->execute([':suuid' => $sessionUuid]);
+        $existingId = $uuidCheck->fetchColumn();
+    }
+    if (!$existingId) {
+        $dupCheck = $conn->prepare("
+            SELECT id FROM focus_sessions 
+            WHERE user_id = :uid AND duration_minutes = :dur 
+              AND (started_at = :start OR TIMESTAMPDIFF(SECOND, started_at, :start2) BETWEEN -5 AND 5)
+            ORDER BY id DESC LIMIT 1
+        ");
+        $dupCheck->execute([
+            ':uid' => $userId,
+            ':dur' => $durationMinutes,
+            ':start' => $startedAt,
+            ':start2' => $startedAt
+        ]);
+        $existingId = $dupCheck->fetchColumn();
+    }
     if ($existingId) {
+        $stats = recalculateUserFocusStats($conn, $userId, substr($completedAt, 0, 10));
         $sumStmt = $conn->prepare("
             SELECT COALESCE(SUM(duration_minutes), 0)
             FROM focus_sessions
@@ -117,14 +132,19 @@ try {
             "message" => "Focus session already recorded.",
             "session_id" => (int)$existingId,
             "duration_minutes" => $durationMinutes,
-            "today_total_minutes" => $todayTotalMinutes
+            "today_total_minutes" => $todayTotalMinutes,
+            "consistency_score" => $stats['consistency_score'],
+            "current_streak" => $stats['current_streak'],
+            "longest_streak" => $stats['longest_streak'],
+            "total_sessions" => $stats['total_sessions_completed'],
+            "active_focus_days" => $stats['active_focus_days']
         ]);
         exit;
     }
 
     $stmt = $conn->prepare("
-        INSERT INTO focus_sessions (user_id, task_id, duration_minutes, session_type, tag, status, started_at, completed_at, created_at)
-        VALUES (:uid, :tid, :dur, :type, :tag, :stat, :start, :end, NOW())
+        INSERT INTO focus_sessions (user_id, task_id, duration_minutes, session_type, tag, status, started_at, completed_at, session_uuid, is_strict_clean, created_at)
+        VALUES (:uid, :tid, :dur, :type, :tag, :stat, :start, :end, :suuid, :clean, NOW())
     ");
     $stmt->execute([
         ':uid'   => $userId,
@@ -134,8 +154,13 @@ try {
         ':tag'   => $tag,
         ':stat'  => $status,
         ':start' => $startedAt,
-        ':end'   => $completedAt
+        ':end'   => $completedAt,
+        ':suuid' => $sessionUuid,
+        ':clean' => $isStrictClean
     ]);
+
+    $newSessionId = (int)$conn->lastInsertId();
+    $stats = recalculateUserFocusStats($conn, $userId, substr($completedAt, 0, 10));
 
     $sumStmt = $conn->prepare("
         SELECT COALESCE(SUM(duration_minutes), 0)
@@ -149,9 +174,16 @@ try {
         "status" => "success",
         "success" => true,
         "message" => "Focus session logged successfully.",
-        "session_id" => (int)$conn->lastInsertId(),
+        "session_id" => $newSessionId,
+        "activity" => $tag,
+        "tag" => $tag,
         "duration_minutes" => $durationMinutes,
-        "today_total_minutes" => $todayTotalMinutes
+        "today_total_minutes" => $todayTotalMinutes,
+        "consistency_score" => $stats['consistency_score'],
+        "current_streak" => $stats['current_streak'],
+        "longest_streak" => $stats['longest_streak'],
+        "total_sessions" => $stats['total_sessions_completed'],
+        "active_focus_days" => $stats['active_focus_days']
     ]);
 } catch (PDOException $e) {
     http_response_code(500);

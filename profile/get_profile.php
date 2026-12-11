@@ -8,7 +8,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET' && $_SERVER['REQUEST_METHOD'] !== 'POST
     exit;
 }
 
-$userId = $_GET['id'] ?? $_POST['id'] ?? null;
+$userId = $_GET['id'] ?? $_GET['user_id'] ?? $_POST['id'] ?? $_POST['user_id'] ?? null;
+$clientDateRaw = $_GET['client_date'] ?? $_POST['client_date'] ?? null;
 
 if (empty($userId)) {
     http_response_code(400);
@@ -17,11 +18,13 @@ if (empty($userId)) {
 }
 
 try {
-    $stmt = $conn->prepare("SELECT id, name, avatar, bio FROM users WHERE id = :id LIMIT 1");
+    $stmt = $conn->prepare("SELECT id, name, avatar, avatar_url, bio FROM users WHERE id = :id LIMIT 1");
     $stmt->execute([':id' => $userId]);
     $user = $stmt->fetch();
 
     if ($user) {
+        $focusStats = recalculateUserFocusStats($conn, (int)$user['id'], $clientDateRaw);
+        $resolvedAvatar = resolveAvatarUrl(($user['avatar'] ?? '') ?: ($user['avatar_url'] ?? ''));
         $prefStmt = $conn->prepare("SELECT * FROM user_preferences WHERE user_id = :uid LIMIT 1");
         $prefStmt->execute([':uid' => (int)$user['id']]);
         $pref = $prefStmt->fetch();
@@ -42,24 +45,33 @@ try {
             "reminder_time"            => $pref['reminder_time'] ?? '09:00 AM'
         ];
 
+        $consistencyScore = (int)($user['consistency_score'] ?? 0);
+
         http_response_code(200);
         echo json_encode([
             "status" => true,
             "data"   => [
                 "id"                       => (int)$user['id'],
                 "name"                     => $user['name'] ?? '',
-                "avatar"                   => $user['avatar'] ?? '',
-                "avatar_url"               => $user['avatar'] ?? '',
+                "avatar"                   => $resolvedAvatar,
+                "avatar_url"               => $resolvedAvatar,
                 "bio"                      => $user['bio'] ?? '',
+                "current_streak"           => $focusStats['current_streak'],
+                "longest_streak"           => $focusStats['longest_streak'],
+                "consistency_score"        => $focusStats['consistency_score'],
+                "total_sessions_completed" => $focusStats['total_sessions_completed'],
+                "active_focus_days"        => $focusStats['active_focus_days'],
                 "daily_focus_goal"         => $dailyGoal,
                 "daily_focus_goal_minutes" => $dailyGoal,
+                "consistency_score"        => $consistencyScore,
                 "preferences"              => $preferencesData
             ],
+            "consistency_score"        => $consistencyScore,
             "preferences"              => $preferencesData,
             "daily_focus_goal"         => $dailyGoal,
             "daily_focus_goal_minutes" => $dailyGoal,
-            "avatar"                   => $user['avatar'] ?? '',
-            "avatar_url"               => $user['avatar'] ?? ''
+            "avatar"                   => $resolvedAvatar,
+            "avatar_url"               => $resolvedAvatar
         ]);
     } else {
         http_response_code(404);

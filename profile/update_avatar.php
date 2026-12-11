@@ -27,15 +27,16 @@ if (empty($avatar)) {
 }
 
 try {
-    $stmt = $conn->prepare("UPDATE users SET avatar = :avatar WHERE id = :id");
-    $stmt->execute([':avatar' => $avatar, ':id' => $userId]);
+    $resolved = resolveAvatarUrl($avatar);
+    $stmt = $conn->prepare("UPDATE users SET avatar = :avatar, avatar_url = :avatar_url WHERE id = :id");
+    $stmt->execute([':avatar' => $resolved, ':avatar_url' => $resolved, ':id' => $userId]);
 
     http_response_code(200);
     echo json_encode([
         "status" => true,
         "message" => "Avatar updated successfully.",
-        "avatar" => $avatar,
-        "avatar_url" => $avatar
+        "avatar" => $resolved,
+        "avatar_url" => $resolved
     ]);
 } catch (PDOException $e) {
     http_response_code(500);

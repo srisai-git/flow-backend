@@ -40,8 +40,7 @@ if (isset($_FILES['avatar']) && $_FILES['avatar']['error'] === UPLOAD_ERR_OK) {
     $targetPath = $uploadDir . '/' . $fileName;
     if (move_uploaded_file($tmpName, $targetPath)) {
         @copy($targetPath, $uploadDir . '/user_' . $userId . '.jpg');
-        $serverProtocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https://" : "http://";
-        $serverHost = $_SERVER['HTTP_HOST'] ?? '127.0.0.1';
+        [$serverProtocol, $serverHost] = getRequestSchemeAndHost();
         $avatar = $serverProtocol . $serverHost . '/flow_backend/uploads/avatars/' . $fileName;
     }
 } elseif (!empty($avatar) && (strpos($avatar, 'data:image') === 0 || (strlen($avatar) > 200 && strpos($avatar, 'avatar:') !== 0 && strpos($avatar, '/') === false))) {
@@ -62,8 +61,7 @@ if (isset($_FILES['avatar']) && $_FILES['avatar']['error'] === UPLOAD_ERR_OK) {
         $targetPath = $uploadDir . '/' . $fileName;
         file_put_contents($targetPath, $decoded);
         @file_put_contents($uploadDir . '/user_' . $userId . '.jpg', $decoded);
-        $serverProtocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https://" : "http://";
-        $serverHost = $_SERVER['HTTP_HOST'] ?? '127.0.0.1';
+        [$serverProtocol, $serverHost] = getRequestSchemeAndHost();
         $avatar = $serverProtocol . $serverHost . '/flow_backend/uploads/avatars/' . $fileName;
     }
 }
@@ -110,6 +108,7 @@ try {
     }
 
     if ($avatar !== '') {
+        $avatar = resolveAvatarUrl($avatar);
         $fields[] = "avatar = :avatar";
         $params[':avatar'] = $avatar;
         $fields[] = "avatar_url = :avatar_url";
@@ -236,10 +235,10 @@ try {
         ':rem_time'  => $finalReminderTime
     ]);
 
-    $fetchStmt = $conn->prepare("SELECT id, name, email, avatar, bio, created_at FROM users WHERE id = :id LIMIT 1");
+    $fetchStmt = $conn->prepare("SELECT id, name, email, avatar, avatar_url, bio, created_at FROM users WHERE id = :id LIMIT 1");
     $fetchStmt->execute([':id' => $userId]);
     $updatedUser = $fetchStmt->fetch();
-    $savedAvatar = $updatedUser['avatar'] ?? $avatar;
+    $savedAvatar = resolveAvatarUrl(($updatedUser['avatar'] ?? '') ?: ($updatedUser['avatar_url'] ?? '') ?: $avatar);
 
     $preferencesData = [
         "daily_focus_goal_minutes" => $finalDailyGoal,

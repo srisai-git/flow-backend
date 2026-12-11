@@ -33,6 +33,10 @@ try {
     $stmt4 = $conn->prepare("DELETE FROM habit_logs WHERE user_id = :uid");
     $stmt4->execute([':uid' => $userId]);
 
+    ensureFocusStatsSchema($conn);
+    $stmt5 = $conn->prepare("UPDATE users SET consistency_score = 0, current_streak = 0, longest_streak = 0, total_sessions = 0, active_focus_days = 0 WHERE id = :uid");
+    $stmt5->execute([':uid' => $userId]);
+
     http_response_code(200);
     echo json_encode([
         "status" => true,

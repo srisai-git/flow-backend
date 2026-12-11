@@ -7,13 +7,15 @@ try {
 } catch (PDOException $e) {}
 
 $userId = (int)($_GET['user_id'] ?? $_POST['user_id'] ?? 1);
+$clientDateRaw = $_GET['client_date'] ?? $_POST['client_date'] ?? null;
 
 try {
-    $uStmt = $conn->prepare("SELECT name, avatar FROM users WHERE id = :id LIMIT 1");
+    $uStmt = $conn->prepare("SELECT name, avatar, avatar_url FROM users WHERE id = :id LIMIT 1");
     $uStmt->execute([':id' => $userId]);
     $user = $uStmt->fetch();
     $userName = $user ? $user['name'] : "Sri Sai";
-    $userAvatar = $user ? ($user['avatar'] ?? '') : "";
+    $rawAvatar = $user ? (($user['avatar'] ?? '') ?: ($user['avatar_url'] ?? '')) : "";
+    $userAvatar = resolveAvatarUrl($rawAvatar);
 
     $focusStmt = $conn->prepare("
         SELECT COALESCE(SUM(duration_minutes), 0)
@@ -81,85 +83,10 @@ try {
         ];
     }, $habitsStmt->fetchAll());
 
-    $streakDatesStmt = $conn->prepare("
-        SELECT DISTINCT activity_date FROM (
-            SELECT DATE(created_at) as activity_date 
-            FROM focus_sessions 
-            WHERE user_id = :uid1 AND status = 'completed' AND LOWER(session_type) NOT LIKE '%break%' AND created_at >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
-            UNION
-            SELECT completed_date as activity_date 
-            FROM habit_logs 
-            WHERE user_id = :uid2 AND completed_date >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
-            UNION
-            SELECT DATE(created_at) as activity_date
-            FROM tasks
-            WHERE user_id = :uid3 AND is_completed = 1 AND created_at >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
-        ) combined
-        ORDER BY activity_date DESC
-    ");
-    $streakDatesStmt->execute([':uid1' => $userId, ':uid2' => $userId, ':uid3' => $userId]);
-    $streakDates = $streakDatesStmt->fetchAll(PDO::FETCH_COLUMN);
-
-    $currentStreak = 0;
-    $longestStreak = 0;
-    if (!empty($streakDates)) {
-        $todayStr = (new DateTime('today'))->format('Y-m-d');
-        $yesterdayStr = (new DateTime('today'))->modify('-1 day')->format('Y-m-d');
-
-        if ($streakDates[0] === $todayStr) {
-            $expected = new DateTime('today');
-            foreach ($streakDates as $d) {
-                if ($d === $expected->format('Y-m-d')) {
-                    $currentStreak++;
-                    $expected->modify('-1 day');
-                } else {
-                    break;
-                }
-            }
-        } else if ($streakDates[0] === $yesterdayStr) {
-            $expected = (new DateTime('today'))->modify('-1 day');
-            foreach ($streakDates as $d) {
-                if ($d === $expected->format('Y-m-d')) {
-                    $currentStreak++;
-                    $expected->modify('-1 day');
-                } else {
-                    break;
-                }
-            }
-        } else {
-            $currentStreak = 0;
-        }
-
-        $tempStreak = 0;
-        $prevDate = null;
-        $ascDates = array_reverse($streakDates);
-        foreach ($ascDates as $d) {
-            $cur = new DateTime($d);
-            if ($prevDate === null) {
-                $tempStreak = 1;
-            } else {
-                $diff = $prevDate->diff($cur)->days;
-                if ($diff === 1) {
-                    $tempStreak++;
-                } else if ($diff > 1) {
-                    $tempStreak = 1;
-                }
-            }
-            $prevDate = $cur;
-            if ($tempStreak > $longestStreak) {
-                $longestStreak = $tempStreak;
-            }
-        }
-    }
-
-    if ($longestStreak < $currentStreak) {
-        $longestStreak = $currentStreak;
-    }
-    foreach ($habits as $h) {
-        if ($h['streak_count'] > $longestStreak) {
-            $longestStreak = $h['streak_count'];
-        }
-    }
+    $focusStats = recalculateUserFocusStats($conn, $userId, $clientDateRaw);
+    $currentStreak = $focusStats['current_streak'];
+    $longestStreak = $focusStats['longest_streak'];
+    $consistencyScore = $focusStats['consistency_score'];
 
     $totHabitsStmt = $conn->prepare("SELECT COUNT(*) FROM habit_logs WHERE user_id = :uid");
     $totHabitsStmt->execute([':uid' => $userId]);
@@ -179,7 +106,11 @@ try {
             "pending_task_count" => $pendingTaskCount,
             "completed_task_count" => $completedTaskCount,
             "streak_days" => $currentStreak,
+            "current_streak" => $currentStreak,
             "longest_streak" => $longestStreak,
+            "consistency_score" => $consistencyScore,
+            "total_sessions_completed" => $focusStats['total_sessions_completed'],
+            "active_focus_days" => $focusStats['active_focus_days'],
             "total_habits_completed" => $totalHabitsCompleted,
             "total_focus_minutes" => $totalFocusMinutes,
             "priority_tasks" => $priorityTasks,

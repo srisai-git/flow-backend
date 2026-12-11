@@ -15,6 +15,7 @@ if (php_sapi_name() !== 'cli') {
 
 $input = getJsonInput();
 $userId = (int)($_GET['user_id'] ?? $_POST['user_id'] ?? $input['user_id'] ?? 1);
+$clientDateRaw = $_GET['client_date'] ?? $_POST['client_date'] ?? $input['client_date'] ?? null;
 
 if ($userId <= 0) {
     http_response_code(400);
@@ -27,7 +28,7 @@ if ($userId <= 0) {
 
 try {
     // 1. Fetch user base data
-    $stmt = $conn->prepare("SELECT id, name, email, avatar, bio, created_at FROM users WHERE id = :id LIMIT 1");
+    $stmt = $conn->prepare("SELECT id, name, email, avatar, avatar_url, bio, created_at FROM users WHERE id = :id LIMIT 1");
     $stmt->execute([':id' => $userId]);
     $user = $stmt->fetch();
 
@@ -61,53 +62,12 @@ try {
     $taskStmt->execute([':uid' => $userId]);
     $completedTasksCount = (int)$taskStmt->fetchColumn();
 
-    $streakDatesStmt = $conn->prepare("
-        SELECT DISTINCT activity_date FROM (
-            SELECT DATE(created_at) as activity_date 
-            FROM focus_sessions 
-            WHERE user_id = :uid1 AND status = 'completed' AND LOWER(session_type) NOT LIKE '%break%' AND created_at >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
-            UNION
-            SELECT completed_date as activity_date 
-            FROM habit_logs 
-            WHERE user_id = :uid2 AND completed_date >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
-            UNION
-            SELECT DATE(created_at) as activity_date
-            FROM tasks
-            WHERE user_id = :uid3 AND is_completed = 1 AND created_at >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
-        ) combined
-        ORDER BY activity_date DESC
-    ");
-    $streakDatesStmt->execute([':uid1' => $userId, ':uid2' => $userId, ':uid3' => $userId]);
-    $streakDates = $streakDatesStmt->fetchAll(PDO::FETCH_COLUMN);
-
-    $currentStreak = 0;
-    if (!empty($streakDates)) {
-        $todayStr = (new DateTime('today'))->format('Y-m-d');
-        $yesterdayStr = (new DateTime('today'))->modify('-1 day')->format('Y-m-d');
-        if ($streakDates[0] === $todayStr) {
-            $expected = new DateTime('today');
-            foreach ($streakDates as $d) {
-                if ($d === $expected->format('Y-m-d')) {
-                    $currentStreak++;
-                    $expected->modify('-1 day');
-                } else {
-                    break;
-                }
-            }
-        } else if ($streakDates[0] === $yesterdayStr) {
-            $expected = (new DateTime('today'))->modify('-1 day');
-            foreach ($streakDates as $d) {
-                if ($d === $expected->format('Y-m-d')) {
-                    $currentStreak++;
-                    $expected->modify('-1 day');
-                } else {
-                    break;
-                }
-            }
-        } else {
-            $currentStreak = 0;
-        }
-    }
+    $focusStats = recalculateUserFocusStats($conn, $userId, $clientDateRaw);
+    $currentStreak = $focusStats['current_streak'];
+    $consistencyScore = $focusStats['consistency_score'];
+    $longestStreak = $focusStats['longest_streak'];
+    $totalSessionsCompleted = $focusStats['total_sessions_completed'];
+    $activeFocusDays = $focusStats['active_focus_days'];
 
     $prefStmt = $conn->prepare("
         SELECT *
@@ -132,16 +92,8 @@ try {
     $createdAtTimestamp = strtotime($user['created_at'] ?? 'now');
     $memberSince = date("F Y", $createdAtTimestamp);
 
-    $rawAvatar = $user['avatar'] ?: "";
-    $resolvedAvatar = $rawAvatar;
-    if (!empty($rawAvatar) && strpos($rawAvatar, 'avatar:') !== 0 && strpos($rawAvatar, 'http') !== 0 && strpos($rawAvatar, 'data:') !== 0) {
-        if (strpos($rawAvatar, 'uploads/') === 0 || strpos($rawAvatar, '/uploads/') === 0) {
-            $cleanPath = ltrim($rawAvatar, '/');
-            $serverProtocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https://" : "http://";
-            $serverHost = $_SERVER['HTTP_HOST'] ?? '127.0.0.1';
-            $resolvedAvatar = $serverProtocol . $serverHost . '/flow_backend/' . $cleanPath;
-        }
-    }
+    $rawAvatar = ($user['avatar'] ?: "") ?: ($user['avatar_url'] ?? "");
+    $resolvedAvatar = resolveAvatarUrl($rawAvatar);
 
     $preferencesData = [
         "daily_focus_goal_minutes" => $dailyFocusGoalMinutes,
@@ -174,6 +126,12 @@ try {
             "total_focus_minutes" => $totalMinutes,
             "completed_tasks_count" => $completedTasksCount,
             "current_streak" => $currentStreak,
+            "longest_streak" => $longestStreak,
+            "consistency_score" => $consistencyScore,
+            "total_sessions_completed" => $totalSessionsCompleted,
+            "active_focus_days" => $activeFocusDays,
+            "first_focus_date" => $focusStats['first_focus_date'],
+            "last_active_date" => $focusStats['last_active_date'],
             "daily_focus_goal" => $dailyFocusGoalMinutes,
             "daily_focus_goal_minutes" => $dailyFocusGoalMinutes,
             "preferred_focus_duration" => $preferredDuration,
